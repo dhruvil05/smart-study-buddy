@@ -71,12 +71,51 @@ def _kill_tree(proc):
             pass
 
 
-def run_command(command, cwd, shell, timeout, env=None, input_text=None, should_stop=None):
+def _stream(proc, input_text, live_file, timeout):
+    """Read the output line by line as it comes, appending it to `live_file` (so it can be
+    watched while the command runs). Returns (output, timed_out)."""
+    lines = []
+
+    def pump():
+        try:
+            with open(live_file, "a", encoding="utf-8", errors="replace") as f:
+                for line in proc.stdout:
+                    lines.append(line)
+                    f.write(line)
+                    f.flush()
+        except (OSError, ValueError):  # the file went away: keep collecting the output
+            for line in proc.stdout:
+                lines.append(line)
+
+    def feed():
+        try:
+            proc.stdin.write(input_text)
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    if input_text is not None:
+        threading.Thread(target=feed, daemon=True).start()
+    try:
+        proc.wait(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        proc.wait()
+        timed_out = True
+    reader.join(timeout=10)  # a grandchild still holding the pipe mustn't hang the runner
+    return "".join(lines), timed_out
+
+
+def run_command(command, cwd, shell, timeout, env=None, input_text=None, should_stop=None, live_file=None):
     """Run one command. Returns (exit_code, output, seconds, timed_out).
 
     Non-interactive: stdin is closed unless `input_text` is given. The whole
     process tree dies on timeout, or as soon as `should_stop()` (checked every
-    second) returns true.
+    second) returns true. With `live_file`, the output is also appended to that
+    file as it comes.
     """
     kwargs = {}
     if os.name == "nt":
@@ -106,12 +145,16 @@ def run_command(command, cwd, shell, timeout, env=None, input_text=None, should_
     if should_stop:
         threading.Thread(target=watch, daemon=True).start()
     try:
-        out, _ = proc.communicate(input=input_text, timeout=timeout)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        out, _ = proc.communicate()
-        timed_out = True
+        if live_file:
+            out, timed_out = _stream(proc, input_text, live_file, timeout)
+        else:
+            try:
+                out, _ = proc.communicate(input=input_text, timeout=timeout)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                _kill_tree(proc)
+                out, _ = proc.communicate()
+                timed_out = True
     finally:
         done.set()
     seconds = time.monotonic() - start

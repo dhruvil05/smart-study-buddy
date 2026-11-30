@@ -28,6 +28,7 @@ Usage: python factory/bin/job.py <command> …
 <job> is a job id (045-add-a-priority) or an issue number (45).
 """
 
+import contextlib
 import json
 import re
 import shutil
@@ -39,10 +40,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from factorylib import attachments, config, environment, gating, jobs, paths, runner  # noqa: E402
+from factorylib import alerts, attachments, config, environment, gating, jobs, paths, runner  # noqa: E402
 from factorylib.cost import job_cost  # noqa: E402
 from factorylib.files import (atomic_write, body_after_first_line, body_after_header,  # noqa: E402
-                              first_line, header, quote, section)
+                              first_line, header, quote, section, summary_bullets)
 from factorylib.proc import Refused, gh, gh_json, git  # noqa: E402
 
 MARKER = "<!-- auto-factory -->"
@@ -428,7 +429,11 @@ def advance(job, stage):
         if job.get("pr"):
             if gh_json(REPO, "pr", "view", job["pr"], "--json", "isDraft").get("isDraft"):
                 gh(REPO, "pr", "ready", job["pr"])
-            comment("pr", job["pr"], f"{title}\n\n{body}")
+            how = ("\n\n---\nTo send it back with changes, comment `/factory <what to change>` here, or start a "
+                   "review whose message begins with `/factory` (its line comments go along). "
+                   f"`/factory reject <why>` rejects it. Only @{operator()}'s comments count (the account "
+                   "the factory runs as).")
+            comment("pr", job["pr"], f"{title}\n\n{body.rstrip()}{how}")
         else:
             comment("issue", job["issue"], f"{title}\n\n{body}")
         label("issue", job["issue"], add=LABELS["needs_human"])
@@ -440,7 +445,24 @@ def advance(job, stage):
     job.setdefault("history", []).append({"at": jobs.now(), "from": old, "to": stage})
     job["stage"] = stage
     job["ended"] = jobs.now() if stage in jobs.TERMINAL or stage in jobs.WAITING else None
+    alert(job, stage, d)
     return job
+
+
+def alert(job, stage, d):
+    """Tell the people watching (dashboard notifications, webhook) about a stage that matters."""
+    if stage == "needs-human":
+        if job.get("held"):
+            alerts.send("waiting", job, f"approved; merge PR #{job['pr']}" if job.get("pr") else "approved")
+        else:
+            why = (summary_bullets(d / "decision.md") or [""])[0] if (d / "decision.md").exists() else ""
+            alerts.send("waiting", job, "needs you" + (f": {why}" if why else ""))
+    elif stage == "needs-info":
+        alerts.send("question", job, "intake asked the author a question on the issue")
+    elif stage == "merged":
+        alerts.send("merged", job, f"merged PR #{job['pr']}" if job.get("pr") else "merged")
+    elif stage == "rejected":
+        alerts.send("rejected", job, "rejected")
 
 
 # ---- Commands ---------------------------------------------------------------
@@ -478,6 +500,67 @@ def cmd_create(number):
     print(job_id)
 
 
+FACTORY_CMD = re.compile(r"^\s*/factory\b[ \t]*(.*)$", re.S | re.I)
+
+
+def pr_feedback(job):
+    """Feedback you left on the job's PR since it started waiting for you, or None.
+
+    Counts only your own account (the one `gh` is logged in as): a PR comment, or a review
+    message, that starts with `/factory`. A review brings its line comments along.
+    `/factory reject <why>` rejects the job. Returns ("feedback" | "reject", text, newest time).
+    Nothing is taken twice: only what is newer than both the wait and the last feedback taken."""
+    since, me = max(job.get("ended") or "", job.get("pr_feedback_upto") or ""), operator()
+    pr = job["pr"]
+    found = []
+    for c in gh_json(REPO, "api", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments?per_page=100") or []:
+        m = FACTORY_CMD.match(c.get("body") or "")
+        if m and (c.get("user") or {}).get("login") == me and (c.get("created_at") or "") > since:
+            found.append((c["created_at"], m.group(1).strip(), []))
+    for r in gh_json(REPO, "api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews?per_page=100") or []:
+        m = FACTORY_CMD.match(r.get("body") or "")
+        if (m and (r.get("user") or {}).get("login") == me and r.get("state") != "PENDING"
+                and (r.get("submitted_at") or "") > since):
+            lines = gh_json(REPO, "api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews/{r['id']}/comments?per_page=100") or []
+            notes = [f"- `{x.get('path')}`" + (f" line {x.get('line') or x.get('original_line')}"
+                                               if (x.get('line') or x.get('original_line')) else "")
+                     + f": {(x.get('body') or '').strip()}" for x in lines if (x.get("body") or "").strip()]
+            found.append((r["submitted_at"], m.group(1).strip(), notes))
+    found.sort(key=lambda f: f[0])
+    newest = found[-1][0] if found else ""
+    for _, text, _ in found:
+        if re.match(r"reject\b", text, re.I):
+            return "reject", re.sub(r"^reject\b[\s:]*", "", text, flags=re.I).strip() or "Rejected on the PR.", newest
+    parts = []
+    for _, text, notes in found:
+        if text or notes:
+            parts.append("\n".join(([text] if text else []) + (["", "On these lines:"] + notes if notes else [])))
+    return ("feedback", "\n\n".join(parts), newest) if parts else None
+
+
+def take_pr_feedback(job_id):
+    """Turn feedback on the PR into feedback-N.md (or a rejection), as if given in the dashboard.
+    Returns the row note, or None when there is none."""
+    job = jobs.load(job_id)
+    if job["stage"] != "needs-human" or not job.get("pr"):
+        return None
+    try:
+        got = pr_feedback(job)
+    except Refused:
+        return None  # GitHub unreachable: try again on the next check
+    if not got:
+        return None
+    kind, text, newest = got
+    job["pr_feedback_upto"] = newest  # saved with the move below, so these comments count once
+    with contextlib.redirect_stdout(sys.stderr):  # `job.py queue` prints only its rows
+        if kind == "reject":
+            cmd_reject(job, text + "\n\n(From a `/factory reject` comment on the PR.)")
+            return "rejected on the PR"
+        cmd_feedback(job, text + "\n\n(From `/factory` on the PR.)")
+    comment("pr", job["pr"], f"### Factory: got your feedback\n\nRound {jobs.load(job_id)['round']} starts with it.")
+    return "feedback on the PR"
+
+
 def queue_rows():
     """One row per labeled issue and per unfinished job, in the order to start them."""
     all_ = {j["issue"]: j for j in jobs.all_jobs()}
@@ -501,6 +584,11 @@ def queue_rows():
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
+        elif j["stage"] == "needs-human" and j.get("pr") and (note := take_pr_feedback(j["id"])):
+            if note == "feedback on the PR":
+                running_rows.append(("resume", n, j["id"], "implement", note))  # like feedback from the dashboard
+            else:
+                other_rows.append(("skip", n, j["id"], "rejected", note))
         elif j["stage"] == "needs-human":
             note = ("approved; merge PR #{}".format(j["pr"]) if j.get("held")
                     else f"merge PR #{j['pr']} or give feedback" if j.get("pr") else "give feedback or reject")

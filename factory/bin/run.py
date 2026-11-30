@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from factorylib import config, harness, jobs, paths  # noqa: E402
+from factorylib import alerts, config, harness, jobs, paths  # noqa: E402
 from factorylib import runner as runstate  # noqa: E402
 from factorylib.files import atomic_write, first_line, header, section, summary_bullets  # noqa: E402
 from factorylib.proc import Refused, gh, gh_json, git  # noqa: E402
@@ -419,6 +419,11 @@ STEPS = {"intake": step_intake, "spec": step_spec, "implement": step_implement, 
 def save_stop(job_id, reason, log=None):
     atomic_write(jdir(job_id) / "runs" / "stopped.md",
                  f"STOPPED\nWHEN: {jobs.now()}\n" + (f"LOG: {log}\n" if log else "") + f"\n{reason}\n")
+    try:
+        job = load(job_id)
+    except Exception:  # noqa: BLE001 - the alert is best effort
+        job = {"id": job_id}
+    alerts.send("stopped", job, "stopped: " + (str(reason).strip().splitlines() or ["no reason given"])[0][:200])
 
 
 def drive(job_id, stopped):

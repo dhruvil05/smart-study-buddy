@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from factorylib import config, jobs, paths  # noqa: E402
+from factorylib import alerts, config, cost, jobs, paths  # noqa: E402
 from factorylib import runner as runstate  # noqa: E402
 from factorylib.files import first_line, summary_bullets  # noqa: E402
 from factorylib.proc import git  # noqa: E402
@@ -38,6 +38,7 @@ MAX_LOG = 1_000_000
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 CONTROL = {"pause": ["pause"], "stop": ["pause", "--now"], "resume": ["unpause"], "retry": ["retry"]}
 DASHBOARD = paths.FACTORY / "dashboard" / "index.html"
+STARTED_CODE = runstate.code_stamp()  # the page is read fresh on every request; this process's Python is not
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -127,6 +128,75 @@ def stopped_reason(job_id):
     return (body.splitlines() or ["stopped"])[0][:300]
 
 
+_cost_cache = {}
+TAIL_BYTES = 48 * 1024
+TAIL_LINES = 80
+
+
+def working(job_id):
+    """The agents working on a job right now: role, tool, start time and the last lines of
+    their output (the runner appends it to the log as it comes)."""
+    runs = paths.job_dir(job_id) / "runs"
+    out = []
+    now = time.time()
+    for f in sorted(runs.glob("*.live")) if runs.exists() else []:
+        try:
+            if now - f.stat().st_mtime > cost.LIVE_FRESH or (runs / f"{f.stem}.json").exists():
+                continue
+            info = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        log = runs / f"{f.stem}.log"
+        tail, size = "", 0
+        try:
+            size = log.stat().st_size
+            with open(log, "rb") as fh:
+                fh.seek(max(0, size - TAIL_BYTES))
+                lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            if size > TAIL_BYTES:
+                lines = lines[1:]  # the first line of a tail read is cut
+            tail = "\n".join(lines[-TAIL_LINES:])
+        except OSError:
+            pass
+        out.append({"role": info.get("role"), "harness": info.get("harness"), "model": info.get("model"),
+                    "started": info.get("started"), "log": f"runs/{f.stem}.log", "log_size": size,
+                    "tokens": cost.usage.total(info.get("usage")) if info.get("usage") else None, "tail": tail})
+    return out
+
+
+def alert_settings():
+    s = alerts.settings()
+    hook = s["webhook"]
+    # the address is a secret: show only enough of it to recognise it
+    hint = (hook[:24] + "…" + hook[-4:]) if len(hook) > 32 else (hook[:12] + "…" if hook else "")
+    return {"webhook_set": bool(hook), "webhook_hint": hint, "events": s["events"], "event_names": alerts.EVENTS}
+
+
+def live_cost(job, cfg):
+    """The cost and tokens as they are now: job.json's copy is only updated between steps, and
+    prices can change after a job ends. Reads only the runner's records; a finished job's result
+    is reused until its runs folder or the prices change. A job the /factory skill ran (no runner
+    records) keeps its saved cost."""
+    prices = cfg.get("prices_usd_per_mtok") or {}
+    runs = paths.job_dir(job["id"]) / "runs"
+    try:
+        key = (runs.stat().st_mtime_ns, json.dumps(prices, sort_keys=True))
+    except OSError:
+        return
+    running = job.get("stage") in jobs.RUNNING
+    hit = _cost_cache.get(job["id"])
+    if not running and hit and hit[0] == key:
+        now = hit[1]
+    else:
+        try:
+            now = cost.job_cost(job["id"], prices, transcripts=False)
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        _cost_cache[job["id"]] = (key, now)
+    if now.get("agents"):
+        job["cost"] = now
+
+
 def load_config_raw():
     try:
         return config.load(), []
@@ -140,6 +210,7 @@ def state():
     all_jobs = jobs.all_jobs()
     for j in all_jobs:  # display only
         j["stopped"] = stopped_reason(j["id"]) if j["stage"] in jobs.RUNNING else None
+        live_cost(j, cfg)
     dirty = git(paths.REPO, "status", "--porcelain", "--", "factory/config.json", check=False).stdout.strip()
     return {
         "project": {"name": paths.REPO.name, "repo": paths.posix(paths.REPO), "base_branch": cfg["base_branch"]},
@@ -152,6 +223,8 @@ def state():
                   "total": cfg["concurrency"]},
         "runner": runstate.status(),
         "preflight": Preflight.state()["result"],
+        "server_outdated": runstate.code_stamp() != STARTED_CODE,
+        "alerts": alerts.recent(30),
     }
 
 
@@ -159,7 +232,7 @@ def job_files(job_id):
     d = paths.job_dir(job_id)
     out = []
     for p in sorted(d.rglob("*")):
-        if not p.is_file() or p.name in (".lock", "job.json") or p.suffix == ".tmp":
+        if not p.is_file() or p.name in (".lock", "job.json") or p.suffix in (".tmp", ".live", ".reserved"):
             continue
         rel = p.relative_to(d).as_posix()
         entry = {"path": rel, "size": p.stat().st_size, "first_line": None, "summary": []}
@@ -249,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(HTTPStatus.OK, Preflight.state())
             if url.path == "/api/runner":
                 return self.send(HTTPStatus.OK, {"runner": runstate.status(), "log": log_tail()})
+            if url.path == "/api/alerts":
+                return self.send(HTTPStatus.OK, alert_settings())
             if url.path == "/api/config/history":
                 entries = sorted(paths.HISTORY.glob("*.json"), reverse=True) if paths.HISTORY.exists() else []
                 return self.send(HTTPStatus.OK, {"entries": [
@@ -260,7 +335,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "jobs"]:
                 job_id = self.job_id(parts[2])
                 if job_id:
-                    return self.send(HTTPStatus.OK, {"job": jobs.load(job_id, locked=False), "files": job_files(job_id)})
+                    job = jobs.load(job_id, locked=False)
+                    live_cost(job, load_config_raw()[0])
+                    return self.send(HTTPStatus.OK, {"job": job, "files": job_files(job_id), "working": working(job_id)})
                 return None
             if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "file":
                 job_id = self.job_id(parts[2])
@@ -299,6 +376,27 @@ class Handler(BaseHTTPRequestHandler):
                 except config.ConfigError as e:
                     return self.send(HTTPStatus.BAD_REQUEST, {"errors": e.errors})
                 return self.send(HTTPStatus.OK, {"config": saved})
+            if url.path == "/api/alerts":
+                events = data.get("events")
+                if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+                    return self.fail(HTTPStatus.BAD_REQUEST, "events must be a list of event names")
+                hook = data.get("webhook")
+                if hook is not None and not isinstance(hook, str):
+                    return self.fail(HTTPStatus.BAD_REQUEST, "webhook must be text")
+                try:
+                    alerts.save_settings(alerts.settings()["webhook"] if hook is None else hook, events)
+                except ValueError as e:
+                    return self.fail(HTTPStatus.BAD_REQUEST, str(e))
+                return self.send(HTTPStatus.OK, alert_settings())
+            if url.path == "/api/alerts/test":
+                hook = alerts.settings()["webhook"]
+                if not hook:
+                    return self.fail(HTTPStatus.CONFLICT, "no webhook is set")
+                why = alerts.post(hook, "auto-factory · test alert from the dashboard: alerts reach this channel.",
+                                  {"event": "test"})
+                if why:
+                    return self.fail(HTTPStatus.BAD_GATEWAY, f"the webhook didn't take it: {why}")
+                return self.send(HTTPStatus.OK, {"ok": True})
             if url.path == "/api/pause":
                 if data.get("paused"):
                     paths.PAUSE.write_text(f"paused {jobs.now()} from the dashboard\n", encoding="utf-8")

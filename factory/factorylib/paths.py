@@ -15,6 +15,7 @@ ARCHIVE = FACTORY / "archive"
 PAUSE = FACTORY / "PAUSE"
 PREFLIGHT = JOBS / "_preflight"
 RUNNER = JOBS / "_runner"
+ALERTS = JOBS / "_alerts"  # alert settings (webhook) and recent events: this machine only, never committed
 
 
 def project_name():

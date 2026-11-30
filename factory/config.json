@@ -19,15 +19,18 @@
   "routing": {
     "low": {
       "code": "haiku",
-      "auto_merge": true
+      "auto_merge": true,
+      "light_review": false
     },
     "medium": {
       "code": "sonnet",
-      "auto_merge": true
+      "auto_merge": true,
+      "light_review": false
     },
     "high": {
       "code": "opus",
-      "auto_merge": false
+      "auto_merge": false,
+      "light_review": false
     }
   },
   "surface_reviewers": {
@@ -106,11 +109,22 @@
     "job": null,
     "run": null
   },
-  "prices_usd_per_mtok": {},
+  "prices_usd_per_mtok": {
+    "deepseek-flash": {
+      "input": 0.15,
+      "cache_read": 0.003,
+      "output": 0.6
+    },
+    "nvidia/nemotron-3-ultra-550b-a55b:free": {
+      "input": 0.25,
+      "output": 1.2
+    }
+  },
   "runner": {
     "harness": "codex",
     "role_harness": {},
     "agent_timeout_minutes": 60,
+    "poll_seconds": 60,
     "harnesses": {
       "claude": {
         "cmd": "claude -p {MODEL_FLAG} --permission-mode dontAsk --allowedTools \"{TOOLS}\" --output-format json",
@@ -126,8 +140,8 @@
         "verified": true
       },
       "codex": {
-        "cmd": "codex exec {MODEL_FLAG} --sandbox workspace-write --skip-git-repo-check \"Read the file {PROMPT_FILE} and follow its instructions exactly.\"",
-        "prompt": "file",
+        "cmd": "codex exec {MODEL_FLAG} --sandbox workspace-write --skip-git-repo-check \"Follow the instructions given on stdin exactly.\"",
+        "prompt": "stdin",
         "output": "text",
         "model_flag": "--model {MODEL}",
         "models": {},
