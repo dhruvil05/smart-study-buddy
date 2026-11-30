@@ -119,6 +119,7 @@
   /* ── Header (app bar) ── */
   .header {
     position: relative;
+    isolation: isolate;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     padding: 0 var(--sp-5);
@@ -141,6 +142,31 @@
   }
   .toolbar-btn:hover { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
   .toolbar-btn.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
+
+  /* Decorative header sparkles */
+  .header-sparkles {
+    position: absolute;
+    inset: 0 0 -1px;
+    z-index: -1;
+    overflow: hidden;
+    pointer-events: none;
+    color: var(--accent);
+  }
+  .header-sparkle {
+    position: absolute;
+    width: var(--spark-size, 5px);
+    height: var(--spark-size, 5px);
+    opacity: var(--spark-peak, .55);
+    transform-origin: center;
+    animation: header-sparkle var(--spark-duration, 9s) ease-in-out var(--spark-delay, 0s) infinite;
+  }
+  .header-sparkle svg { width: 100%; height: 100%; display: block; fill: currentColor; stroke: none; }
+  @keyframes header-sparkle {
+    0%, 100% { opacity: .24; transform: translate3d(0, 0, 0) scale(.86); }
+    34% { opacity: var(--spark-peak, .55); transform: translate3d(var(--spark-drift, 1px), -1px, 0) scale(1); }
+    58% { opacity: calc(var(--spark-peak, .55) * .72); transform: translate3d(0, .5px, 0) scale(.94); }
+    76% { opacity: var(--spark-peak, .55); transform: translate3d(calc(var(--spark-drift, 1px) * -.5), 0, 0) scale(1.03); }
+  }
 
   /* ── Navbar (text-based navigation) ── */
   .navbar {
@@ -749,6 +775,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+    .header-sparkle { animation: none !important; opacity: var(--spark-peak, .55); transform: none !important; }
   }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -885,6 +912,17 @@
 
 <!-- App bar -->
 <header class="header">
+  <div class="header-sparkles" aria-hidden="true">
+    <span class="header-sparkle" style="left:20%;top:22%;--spark-size:5px;--spark-peak:.50;--spark-duration:9.4s;--spark-delay:-1.6s;--spark-drift:1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:31%;top:70%;--spark-size:7px;--spark-peak:.64;--spark-duration:8.2s;--spark-delay:-4.7s;--spark-drift:-1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:42%;top:31%;--spark-size:4px;--spark-peak:.46;--spark-duration:10.8s;--spark-delay:-7.3s;--spark-drift:1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:52%;top:68%;--spark-size:8px;--spark-peak:.58;--spark-duration:7.6s;--spark-delay:-2.8s;--spark-drift:-1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:62%;top:24%;--spark-size:5px;--spark-peak:.54;--spark-duration:11.2s;--spark-delay:-8.1s;--spark-drift:1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:72%;top:64%;--spark-size:9px;--spark-peak:.68;--spark-duration:9.1s;--spark-delay:-5.4s;--spark-drift:-1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:80%;top:33%;--spark-size:4px;--spark-peak:.45;--spark-duration:8.7s;--spark-delay:-.9s;--spark-drift:1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:88%;top:72%;--spark-size:6px;--spark-peak:.57;--spark-duration:10.2s;--spark-delay:-6.3s;--spark-drift:-1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+    <span class="header-sparkle" style="left:95%;top:20%;--spark-size:5px;--spark-peak:.50;--spark-duration:6.9s;--spark-delay:-3.5s;--spark-drift:1px"><svg class="ico" viewBox="0 0 24 24"><use href="#i-spark"/></svg></span>
+  </div>
   <div class="logo">
     <span class="logo-mark"><svg class="ico"><use href="#i-brain"/></svg></span>
     Smart Study Buddy
