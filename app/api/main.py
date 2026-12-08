@@ -580,15 +580,18 @@ async def monitor_ws(websocket: WebSocket):
 
         while queue in _audit_subscribers:
             getter = asyncio.create_task(queue.get())
-            done, _ = await asyncio.wait(
-                {watcher, getter}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if watcher in done:
-                getter.cancel()
+            try:
+                done, _ = await asyncio.wait(
+                    {watcher, getter}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if watcher in done:
+                    break
+                item = getter.result()
+            finally:
+                if not getter.done():
+                    getter.cancel()
                 with suppress(asyncio.CancelledError):
                     await getter
-                break
-            item = getter.result()
             if item.get("type") == "audit" and item.get("_seq", 0) <= last_replayed_seq:
                 continue  # already delivered in the backlog replay
             item = dict(item)

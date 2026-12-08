@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from contextlib import suppress
 
 from fastapi.testclient import TestClient
 from nexus_a2a import AuditEntry, AuditEvent
@@ -16,6 +17,17 @@ def _receive_until(ws, predicate, limit=80):
         if predicate(frame):
             return frame
     raise AssertionError("expected monitor frame was not received")
+
+
+def _pending_queue_gets():
+    current = asyncio.current_task()
+    return [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current
+        and not task.done()
+        and getattr(task.get_coro(), "__qualname__", "").endswith("Queue.get")
+    ]
 
 
 class MonitorWebSocketTests(unittest.TestCase):
@@ -161,8 +173,53 @@ class MonitorIdleDisconnectTests(unittest.IsolatedAsyncioTestCase):
             async def receive(self):
                 return {"type": "websocket.disconnect", "code": 1000}
 
-        await asyncio.wait_for(api_main.monitor_ws(IdleSocket()), timeout=0.5)
+        task = asyncio.create_task(api_main.monitor_ws(IdleSocket()))
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=0.5)
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        self.assertTrue(task.done())
+        self.assertFalse(task.cancelled())
         self.assertEqual(len(api_main._audit_subscribers), baseline)
+
+    async def test_route_cancellation_cancels_pending_queue_get(self):
+        baseline = len(api_main._audit_subscribers)
+
+        class HangingSocket:
+            async def accept(self):
+                return None
+
+            async def send_json(self, payload):
+                return None
+
+            async def receive(self):
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(api_main.monitor_ws(HangingSocket()))
+        try:
+            for _ in range(100):
+                if api_main._audit_subscribers and _pending_queue_gets():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(len(api_main._audit_subscribers), baseline + 1)
+            self.assertTrue(_pending_queue_gets())
+
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+            self.assertEqual(len(api_main._audit_subscribers), baseline)
+            self.assertEqual(_pending_queue_gets(), [])
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            for pending in _pending_queue_gets():
+                pending.cancel()
 
 
 if __name__ == "__main__":
