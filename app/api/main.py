@@ -11,7 +11,7 @@ import json
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from dotenv import load_dotenv
 import uvicorn
@@ -63,6 +63,7 @@ metrics = MetricsCollector()
 # monitor. A client that falls behind is dropped rather than growing memory.
 _audit_subscribers: set[asyncio.Queue] = set()
 _MONITOR_QUEUE_SIZE = 100
+_audit_seq = 0
 
 
 def _broadcast_audit(payload: dict) -> None:
@@ -80,8 +81,15 @@ class _StreamingAuditLogger(AuditLogger):
     """AuditLogger that also broadcasts each entry to connected live monitors."""
 
     def _log(self, entry) -> None:
+        global _audit_seq
         super()._log(entry)
-        _broadcast_audit({"type": "audit", **_norm_audit(entry.to_dict())})
+        _audit_seq += 1
+        # Tag the entry so replay deduplication can use exact identity rather
+        # than a rounded display timestamp.
+        entry._monitor_seq = _audit_seq
+        _broadcast_audit(
+            {"type": "audit", **_norm_audit(entry.to_dict()), "_seq": _audit_seq}
+        )
         _broadcast_audit(_monitor_snapshot())
 
 
@@ -546,27 +554,52 @@ async def monitor_ws(websocket: WebSocket):
     queue: asyncio.Queue = asyncio.Queue(maxsize=_MONITOR_QUEUE_SIZE)
     _audit_subscribers.add(queue)
     backlog = audit.entries()[-30:]
-    marker = max((e.timestamp for e in backlog), default=0.0)
+    last_replayed_seq = max(
+        (getattr(entry, "_monitor_seq", 0) for entry in backlog), default=0
+    )
 
     async def send_frame(payload: dict) -> None:
         await asyncio.wait_for(websocket.send_json(payload), timeout=5.0)
 
+    async def watch_disconnect() -> None:
+        # Ignore client frames, but observe the close event so an idle socket
+        # cannot leave its subscriber (and the route task) installed forever.
+        try:
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    return
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+    watcher = asyncio.create_task(watch_disconnect())
     try:
         await send_frame(_monitor_snapshot())
         for entry in backlog:
             await send_frame({"type": "audit", **_norm_audit(entry.to_dict())})
 
         while queue in _audit_subscribers:
-            try:
-                item = await asyncio.wait_for(queue.get(), timeout=1.0)
-            except asyncio.TimeoutError:
-                continue
-            if item.get("type") == "audit" and item.get("ts", 0.0) <= marker:
+            getter = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait(
+                {watcher, getter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if watcher in done:
+                getter.cancel()
+                with suppress(asyncio.CancelledError):
+                    await getter
+                break
+            item = getter.result()
+            if item.get("type") == "audit" and item.get("_seq", 0) <= last_replayed_seq:
                 continue  # already delivered in the backlog replay
+            item = dict(item)
+            item.pop("_seq", None)
             await send_frame(item)
     except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError, asyncio.TimeoutError):
         pass
     finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
         _audit_subscribers.discard(queue)
 
 

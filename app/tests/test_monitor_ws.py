@@ -5,6 +5,7 @@ import asyncio
 import unittest
 
 from fastapi.testclient import TestClient
+from nexus_a2a import AuditEntry, AuditEvent
 
 from app.api import main as api_main
 
@@ -19,6 +20,7 @@ def _receive_until(ws, predicate, limit=80):
 
 class MonitorWebSocketTests(unittest.TestCase):
     def setUp(self):
+        api_main.audit.clear()
         self.client = TestClient(api_main.app)
 
     def tearDown(self):
@@ -109,6 +111,58 @@ class MonitorWebSocketTests(unittest.TestCase):
         for method in ("post", "put", "patch", "delete"):
             response = getattr(self.client, method)("/api/monitor/ws")
             self.assertIn(response.status_code, (404, 405))
+
+    def test_live_audit_is_not_dropped_when_ts_rounds_into_replay(self):
+        base_ts = 1700000000.0109
+        api_main.audit._log(
+            AuditEntry(
+                event=AuditEvent.CUSTOM,
+                timestamp=base_ts,
+                data={"custom_event": "backlog_marker"},
+            )
+        )
+        with self.client:
+            with self.client.websocket_connect("/api/monitor/ws") as ws:
+                self.assertEqual(ws.receive_json()["type"], "snapshot")
+                _receive_until(
+                    ws,
+                    lambda frame: frame.get("type") == "audit"
+                    and frame.get("event_data", {}).get("custom_event")
+                    == "backlog_marker",
+                )
+
+                api_main.audit._log(
+                    AuditEntry(
+                        event=AuditEvent.CUSTOM,
+                        timestamp=base_ts + 0.0002,
+                        data={"custom_event": "same_centisecond"},
+                    )
+                )
+                frame = _receive_until(
+                    ws,
+                    lambda frame: frame.get("type") == "audit"
+                    and frame.get("event_data", {}).get("custom_event")
+                    == "same_centisecond",
+                )
+                self.assertNotIn("_seq", frame)
+
+
+class MonitorIdleDisconnectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_close_removes_subscriber_without_audit_traffic(self):
+        baseline = len(api_main._audit_subscribers)
+
+        class IdleSocket:
+            async def accept(self):
+                return None
+
+            async def send_json(self, payload):
+                return None
+
+            async def receive(self):
+                return {"type": "websocket.disconnect", "code": 1000}
+
+        await asyncio.wait_for(api_main.monitor_ws(IdleSocket()), timeout=0.5)
+        self.assertEqual(len(api_main._audit_subscribers), baseline)
 
 
 if __name__ == "__main__":
