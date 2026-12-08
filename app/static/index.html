@@ -22,7 +22,7 @@
   │  Backdrop:  drawer-backdrop                                              │
   │  Toast:     toast                                                         │
   │  Endpoints (unchanged shape): /api/provider /api/language /api/localize   │
-  │    /api/study /api/study/stream /api/audit/stream /api/metrics(/dashboard)│
+  │    /api/study /api/study/stream /api/monitor/ws /api/metrics(/dashboard)  │
   └─────────────────────────────────────────────────────────────────────────┘
 -->
 <html lang="en">
@@ -484,7 +484,6 @@
   .mon-idle { font-size: 12px; color: var(--text-3); padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--r-md); text-align: center; background: var(--surface); }
 
   .mon-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  .mon-stats-4 { grid-template-columns: repeat(4, 1fr); }
   .mon-stat { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--border); transition: transform .15s, border-color .15s, box-shadow .15s; box-shadow: var(--shadow-sm); }
   .mon-stat:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: var(--shadow-md); }
   .mon-stat-ic { width: 30px; height: 30px; border-radius: var(--r-md); display: flex; align-items: center; justify-content: center; color: var(--accent); background: var(--accent-weak); flex-shrink: 0; }
@@ -512,6 +511,50 @@
   .ev-state .mon-audit-ic { color: var(--text-2); }
   .ev-custom .mon-audit-ic { color: var(--accent); }
   .audit-placeholder { font-size: var(--fs-small); color: var(--text-3); padding: 14px; text-align: center; }
+
+  /* Monitor console refinements: compact hierarchy, 2x2 grids, stale state */
+  .monitor-drawer { width: min(560px, 100vw); overflow: hidden; }
+  .monitor-header { gap: 10px; padding: 12px 14px; }
+  .monitor-title { flex: 1 1 auto; gap: 9px; overflow: hidden; }
+  .monitor-titles { min-width: 0; }
+  .monitor-h-title { font-size: 17px; }
+  .monitor-h-sub { font-size: 9px; letter-spacing: .8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .monitor-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .monitor-conn { margin-left: 0; padding: 4px 8px; }
+  .monitor-conn[data-state="live"] { border-color: var(--success); }
+  .monitor-conn[data-state="reconnecting"] { border-color: var(--warning); }
+  .monitor-body { gap: 12px; padding: 14px; overflow-x: hidden; overflow-y: auto; }
+  .monitor-stale {
+    display: none; padding: 8px 10px; border-radius: var(--r-md);
+    color: var(--warning); background: var(--warning-weak);
+    border: 1px solid var(--warning); font-size: var(--fs-micro); font-weight: var(--fw-small);
+  }
+  .monitor-stale.show { display: block; }
+  .monitor-body.is-stale .mon-stat,
+  .monitor-body.is-stale .mon-agent-chip,
+  .monitor-body.is-stale .mon-audit-row { opacity: .58; }
+  .mon-section { min-width: 0; }
+  .mon-section-grow { flex: 1 1 180px; min-height: 180px; }
+  .mon-live-dot { background: var(--text-3); box-shadow: none; animation: none; }
+  .monitor-drawer[data-state="live"] .mon-live-dot { background: var(--success); box-shadow: 0 0 8px rgba(15,157,88,.45); animation: conn-pulse 1.4s infinite; }
+  .monitor-drawer[data-state="reconnecting"] .mon-live-dot { background: var(--warning); }
+  .mon-agents { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 7px; }
+  .mon-agent-chip { min-width: 0; }
+  .mon-agent-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mon-stats,
+  .mon-cache-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mon-stat { min-width: 0; gap: 8px; padding: 9px 10px; overflow: hidden; }
+  .mon-stat-body { flex: 1; }
+  .mon-stat-val { font-size: 18px; overflow-wrap: anywhere; }
+  .mon-stat-lbl { font-size: 9px; letter-spacing: .45px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mon-stat.is-loading .mon-stat-val { color: var(--text-3); letter-spacing: 1px; }
+  .mon-audit { min-height: 120px; }
+  .mon-audit-row { padding: 8px 9px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .monitor-drawer, .monitor-conn .conn-dot, .mon-live-dot, .mon-agent-pulse,
+    .mon-audit-row, .mon-stat { animation: none !important; transition: none !important; }
+  }
 
   /* ── Modal overlay (Provider switcher) ── */
   .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(10,12,16,.45); z-index: 100; align-items: center; justify-content: center; }
@@ -759,7 +802,6 @@
     .container { padding: var(--sp-5) var(--sp-4); }
     .hero-title { font-size: 28px; line-height: 34px; }
     .options { grid-template-columns: 1fr; }
-    .mon-stats-4 { grid-template-columns: repeat(2, 1fr); }
     .pipeline { flex-direction: column; align-items: stretch; }
     .pipe-arrow { display: none; }
     .composer-bar { gap: var(--sp-1); }
@@ -769,6 +811,9 @@
     .composer-bar .btn { padding: 0 var(--sp-3); }
     .seg { min-width: 0; padding: 0 var(--sp-2); white-space: normal; text-align: center; }
     .drawer { width: min(320px, 92vw); }
+    .monitor-drawer, .monitor-drawer.open { width: 100vw; max-width: 100vw; }
+    .monitor-body { padding: 12px; }
+    .monitor-h-sub { letter-spacing: .55px; }
     .stream-drawer { width: 92vw; }
     .settings-popover { right: var(--sp-4); left: var(--sp-4); width: auto; }
   }
@@ -1086,42 +1131,55 @@
     <div class="drawer-resizer" id="monitor-resizer" title="Drag to resize"></div>
     <div class="monitor-header">
       <div class="monitor-title">
-        <span class="monitor-logo"><svg class="ico ico--lg"><use href="#i-monitor"/></svg></span>
+        <span class="monitor-logo" aria-hidden="true"><svg class="ico ico--lg" aria-hidden="true" focusable="false"><use href="#i-monitor"/></svg></span>
         <div class="monitor-titles">
           <div class="monitor-h-title">Monitor</div>
           <div class="monitor-h-sub">live agent console</div>
         </div>
-        <span class="monitor-conn" id="monitor-conn" data-state="connecting">
-          <span class="conn-dot"></span><span id="monitor-conn-text">connecting…</span>
-        </span>
       </div>
-      <button class="drawer-close monitor-close" onclick="closeDrawer('monitor')" aria-label="Close monitor">
-        <svg class="ico"><use href="#i-close"/></svg>
-      </button>
+      <div class="monitor-header-actions">
+        <span class="monitor-conn" id="monitor-conn" data-state="connecting" role="status" aria-live="polite" aria-atomic="true">
+          <span class="conn-dot" aria-hidden="true"></span><span id="monitor-conn-text">connecting…</span>
+        </span>
+        <button class="drawer-close monitor-close" onclick="closeDrawer('monitor')" aria-label="Close monitor">
+          <svg class="ico" aria-hidden="true" focusable="false"><use href="#i-close"/></svg>
+        </button>
+      </div>
     </div>
 
-    <div class="monitor-body">
+    <div class="monitor-body" id="monitor-body">
+      <div class="monitor-stale" id="monitor-stale" role="status" aria-live="polite" hidden>Last update paused — reconnecting</div>
       <div class="mon-section">
-        <div class="mon-section-title"><svg class="ico ico--sm"><use href="#i-bolt"/></svg>Live now</div>
+        <div class="mon-section-title"><svg class="ico ico--sm" aria-hidden="true" focusable="false"><use href="#i-bolt"/></svg>Live now</div>
         <div class="mon-agents" id="monitor-agents">
-          <div class="mon-idle">No active agents — idle</div>
+          <div class="mon-idle">Connecting…</div>
         </div>
       </div>
 
       <div class="mon-section">
-        <div class="mon-section-title"><svg class="ico ico--sm"><use href="#i-chart"/></svg>Pipeline</div>
-        <div class="mon-stats" id="metrics-grid-live"></div>
+        <div class="mon-section-title"><svg class="ico ico--sm" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg>Pipeline</div>
+        <div class="mon-stats" id="metrics-grid-live" aria-busy="true">
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">created</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">completed</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">failed</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">healthy</div></div></div>
+        </div>
       </div>
 
       <div class="mon-section">
-        <div class="mon-section-title"><svg class="ico ico--sm"><use href="#i-bolt"/></svg>Cache</div>
-        <div class="mon-stats mon-stats-4" id="cache-grid-live"></div>
+        <div class="mon-section-title"><svg class="ico ico--sm" aria-hidden="true" focusable="false"><use href="#i-bolt"/></svg>Cache</div>
+        <div class="mon-stats mon-cache-grid" id="cache-grid-live" aria-busy="true">
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">cache</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">hits</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">misses</div></div></div>
+          <div class="mon-stat is-loading"><span class="mon-stat-ic" aria-hidden="true"></span><div class="mon-stat-body"><div class="mon-stat-val">…</div><div class="mon-stat-lbl">hit-rate</div></div></div>
+        </div>
       </div>
 
       <div class="mon-section mon-section-grow">
         <div class="mon-section-title">
-          <svg class="ico ico--sm"><use href="#i-stream"/></svg>Audit log
-          <span class="mon-live-dot" title="streaming live"></span>
+          <svg class="ico ico--sm" aria-hidden="true" focusable="false"><use href="#i-stream"/></svg>Audit log
+          <span class="mon-live-dot" title="streaming live" aria-hidden="true"></span>
         </div>
         <div class="mon-audit" id="audit-log-live"></div>
       </div>
@@ -1140,7 +1198,11 @@ let quizData = [], quizAnswers = {}, quizCorrect = {}, flashcardData = [];
 // does not leak/block the other (previously both shared the same globals).
 let streamQuizData = [], streamQuizAnswers = {}, streamQuizCorrect = {}, streamFcsData = [];
 let selectedPill = 'anthropic';
-let monitorInterval = null;
+let monitorSocket = null;
+let monitorRetryTimer = null;
+let monitorRetryDelay = 1000;
+let monitorElapsedTimer = null;
+let monitorAwaitingReplay = false;
 let streamCurrentMsg = null;
 
 /* ── Inline SVG helper ── */
@@ -1199,7 +1261,8 @@ function openDrawer(id, showBackdrop = true) {
   // so a closed panel can never show a phantom non-zero width on load.
   const savedWidth = sessionStorage.getItem(id + '-drawer-width');
   const minW = id === 'monitor' ? 320 : 360;
-  if (savedWidth && parseInt(savedWidth) >= minW) {
+  const canRestoreWidth = id !== 'monitor' || window.matchMedia('(min-width: 1024px)').matches;
+  if (canRestoreWidth && savedWidth && parseInt(savedWidth) >= minW) {
     drawer.style.width = savedWidth + 'px';
   }
   if (id === 'monitor') startMonitorLive();
@@ -1214,7 +1277,7 @@ function closeDrawer(id) {
     drawer.style.width = '';
     drawer.style.right = '';
   }
-  if (id === 'monitor' && monitorInterval) { stopMonitorLive(); }
+  if (id === 'monitor') stopMonitorLive();
   backdrop.classList.remove('show');
   setNavActive(null);
 }
@@ -1224,6 +1287,7 @@ function closeAllDrawers() {
     const d = document.getElementById(id + '-drawer');
     if (d) d.classList.remove('open');
   });
+  stopMonitorLive();
   setNavActive(null);
 }
 
@@ -1790,48 +1854,113 @@ function flipCard(i) { document.getElementById(`fc-${i}`).classList.toggle('flip
 function revealAll() { flashcardData.forEach((_,i) => document.getElementById(`fc-${i}`).classList.add('flipped')); }
 
 /* ── Monitor Live ── */
-let auditES = null;
 let monRunning = {};        // agent name -> start epoch (ms), for live elapsed timers
 
 function startMonitorLive() {
-  if (monitorInterval) clearInterval(monitorInterval);
-  startAuditStream();        // live audit log + running agents over SSE
-  updateMonitorMetrics();    // initial metrics/cache snapshot
-  monitorInterval = setInterval(() => { updateMonitorMetrics(); tickRunningAgents(); }, 1000);
+  stopMonitorLive();
+  monRunning = {};
+  renderMonitorLoading();
+  clearMonitorStale();
+  setMonitorConn('connecting');
+  monitorElapsedTimer = setInterval(tickRunningAgents, 1000);
+  openMonitorSocket();
 }
 
 function stopMonitorLive() {
-  if (monitorInterval) { clearInterval(monitorInterval); monitorInterval = null; }
-  stopAuditStream();
+  if (monitorElapsedTimer) { clearInterval(monitorElapsedTimer); monitorElapsedTimer = null; }
+  if (monitorRetryTimer) { clearTimeout(monitorRetryTimer); monitorRetryTimer = null; }
+  const socket = monitorSocket;
+  monitorSocket = null;
+  monitorAwaitingReplay = false;
+  monitorRetryDelay = 1000;
+  if (socket && socket.readyState < 2) socket.close();
 }
 
-/* ── Live Audit Stream (Server-Sent Events) ── */
-function startAuditStream() {
-  if (auditES) return;
-  const logEl = document.getElementById('audit-log-live');
-  if (logEl) logEl.innerHTML = '<div class="audit-placeholder">Waiting for live events…</div>';
-  renderRunningAgents([]);
-  auditES = new EventSource('/api/audit/stream');
-  auditES.onopen  = () => setMonitorConn('live');
-  auditES.onerror = () => setMonitorConn('reconnecting');
-  auditES.addEventListener('audit', (ev) => {
-    try { appendAuditRowLive(JSON.parse(ev.data)); } catch (_) {}
-  });
-  auditES.addEventListener('agents', (ev) => {
-    try { renderRunningAgents(JSON.parse(ev.data).running || []); } catch (_) {}
-  });
+/* WebSocket connection lifecycle */
+function monitorIsOpen() {
+  const drawer = document.getElementById('monitor-drawer');
+  return !!(drawer && drawer.classList.contains('open'));
 }
 
-function stopAuditStream() {
-  if (auditES) { auditES.close(); auditES = null; }
+function openMonitorSocket() {
+  if (!monitorIsOpen()) return;
+  if (monitorSocket && (monitorSocket.readyState === WebSocket.OPEN || monitorSocket.readyState === WebSocket.CONNECTING)) return;
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(scheme + '//' + location.host + '/api/monitor/ws');
+  monitorSocket = socket;
+  socket.onopen = () => {
+    if (monitorSocket !== socket) return;
+    monitorRetryDelay = 1000;
+    monitorAwaitingReplay = true;
+    setMonitorConn('live');
+  };
+  socket.onmessage = (ev) => {
+    if (monitorSocket !== socket) return;
+    try { handleMonitorFrame(JSON.parse(ev.data)); } catch (_) {}
+  };
+  socket.onerror = () => {
+    if (monitorSocket !== socket) return;
+    setMonitorConn('reconnecting');
+    markMonitorStale();
+  };
+  socket.onclose = () => {
+    if (monitorSocket !== socket) return;
+    monitorSocket = null;
+    setMonitorConn('reconnecting');
+    markMonitorStale();
+    scheduleMonitorReconnect();
+  };
+}
+
+function scheduleMonitorReconnect() {
+  if (monitorRetryTimer || !monitorIsOpen()) return;
+  const delay = monitorRetryDelay;
+  monitorRetryTimer = setTimeout(() => {
+    monitorRetryTimer = null;
+    openMonitorSocket();
+  }, delay);
+  monitorRetryDelay = Math.min(monitorRetryDelay * 2, 15000);
+}
+
+function handleMonitorFrame(frame) {
+  if (!frame || !frame.type) return;
+  if (frame.type === 'snapshot') {
+    if (monitorAwaitingReplay) {
+      resetAuditLog();
+      monitorAwaitingReplay = false;
+    }
+    renderMonitorSnapshot(frame);
+    clearMonitorStale();
+    setMonitorConn('live');
+  } else if (frame.type === 'audit') {
+    appendAuditRowLive(frame);
+  }
+}
+
+function markMonitorStale() {
+  const body = document.getElementById('monitor-body');
+  const note = document.getElementById('monitor-stale');
+  if (body) body.classList.add('is-stale');
+  if (note) { note.hidden = false; note.classList.add('show'); }
+}
+
+function clearMonitorStale() {
+  const body = document.getElementById('monitor-body');
+  const note = document.getElementById('monitor-stale');
+  if (body) body.classList.remove('is-stale');
+  if (note) { note.classList.remove('show'); note.hidden = true; }
 }
 
 function setMonitorConn(state) {
   const el = document.getElementById('monitor-conn');
   const txt = document.getElementById('monitor-conn-text');
   if (!el || !txt) return;
+  const label = state === 'live' ? 'live' : state === 'connecting' ? 'connecting…' : 'reconnecting…';
   el.setAttribute('data-state', state);
-  txt.textContent = state === 'live' ? 'live' : state === 'connecting' ? 'connecting…' : 'reconnecting…';
+  el.setAttribute('aria-label', 'Monitor connection: ' + label);
+  txt.textContent = label;
+  const drawer = document.getElementById('monitor-drawer');
+  if (drawer) drawer.setAttribute('data-state', state);
 }
 
 /* ── Live audit log: human-readable representation ── */
@@ -1929,37 +2058,68 @@ function tickRunningAgents() {
   });
 }
 
-/* ── Metrics + Cache (polled; audit log is streamed live) ── */
-function monStat(icon, val, lbl) {
-  return `<div class="mon-stat"><span class="mon-stat-ic">${ico(icon)}</span>
+/* Snapshot-driven Metrics + Cache */
+function monStat(icon, val, lbl, loading = false) {
+  return `<div class="mon-stat${loading ? ' is-loading' : ''}"><span class="mon-stat-ic">${ico(icon)}</span>
     <div class="mon-stat-body"><div class="mon-stat-val">${val}</div><div class="mon-stat-lbl">${lbl}</div></div></div>`;
 }
 
-async function updateMonitorMetrics() {
-  try {
-    const [mRes, dRes] = await Promise.all([
-      fetch('/api/metrics'),
-      fetch('/api/metrics/dashboard'),
-    ]);
-    const m = await mRes.json();
-    const d = await dRes.json();
-
-    document.getElementById('metrics-grid-live').innerHTML = [
-      monStat('chart', m.tasks_created, 'created'),
-      monStat('done', m.tasks_completed, 'completed'),
-      monStat('warn', m.tasks_failed, 'failed'),
-      monStat('heart', m.agents_healthy, 'healthy'),
+function renderMonitorLoading() {
+  const metrics = document.getElementById('metrics-grid-live');
+  const cache = document.getElementById('cache-grid-live');
+  const agents = document.getElementById('monitor-agents');
+  if (metrics) {
+    metrics.setAttribute('aria-busy', 'true');
+    metrics.innerHTML = [
+      monStat('chart', '…', 'created', true),
+      monStat('done', '…', 'completed', true),
+      monStat('warn', '…', 'failed', true),
+      monStat('heart', '…', 'healthy', true),
     ].join('');
+  }
+  if (cache) {
+    cache.setAttribute('aria-busy', 'true');
+    cache.innerHTML = [
+      monStat('bolt', '…', 'cache', true),
+      monStat('target', '…', 'hits', true),
+      monStat('miss', '…', 'misses', true),
+      monStat('percent', '…', 'hit-rate', true),
+    ].join('');
+  }
+  if (agents) agents.innerHTML = '<div class="mon-idle">Connecting…</div>';
+  resetAuditLog();
+}
 
-    const c = d.cache || {};
-    const hitRate = ((c.hit_rate || 0) * 100).toFixed(0);
-    document.getElementById('cache-grid-live').innerHTML = [
+function resetAuditLog() {
+  const logEl = document.getElementById('audit-log-live');
+  if (logEl) logEl.innerHTML = '<div class="audit-placeholder">Waiting for live events…</div>';
+}
+
+function renderMonitorSnapshot(frame) {
+  const m = frame.metrics || {};
+  const c = frame.cache || {};
+  const metrics = document.getElementById('metrics-grid-live');
+  const cache = document.getElementById('cache-grid-live');
+  if (metrics) {
+    metrics.setAttribute('aria-busy', 'false');
+    metrics.innerHTML = [
+      monStat('chart', m.tasks_created ?? 0, 'created'),
+      monStat('done', m.tasks_completed ?? 0, 'completed'),
+      monStat('warn', m.tasks_failed ?? 0, 'failed'),
+      monStat('heart', m.agents_healthy ?? 0, 'healthy'),
+    ].join('');
+  }
+  if (cache) {
+    const hitRate = (Number(c.hit_rate) || 0) * 100;
+    cache.setAttribute('aria-busy', 'false');
+    cache.innerHTML = [
       monStat('bolt', c.enabled ? 'on' : 'off', 'cache'),
-      monStat('target', c.hits || 0, 'hits'),
-      monStat('miss', c.misses || 0, 'misses'),
-      monStat('percent', hitRate + '%', 'hit-rate'),
+      monStat('target', c.hits ?? 0, 'hits'),
+      monStat('miss', c.misses ?? 0, 'misses'),
+      monStat('percent', hitRate.toFixed(0) + '%', 'hit-rate'),
     ].join('');
-  } catch (e) {}
+  }
+  renderRunningAgents(Array.isArray(frame.running) ? frame.running : []);
 }
 
 /* ── Streaming study ── */

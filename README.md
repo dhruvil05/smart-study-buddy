@@ -167,6 +167,7 @@ logging.basicConfig(level=logging.DEBUG)
 | `/api/language` | GET/POST | Get/set the active response language (en, es, fr, zh, de) |
 | `/api/localize` | GET | Get localized UI strings for a language (`?lang=es`) |
 | `/api/metrics` | GET | Get pipeline metrics |
+| `/api/monitor/ws` | WS | Monitor live feed: snapshots, running agents and audit events |
 | `/api/audit` | GET | Get audit trail |
 
 ---

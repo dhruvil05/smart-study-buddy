@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -58,18 +58,20 @@ registry = AgentRegistry()
 bus = EventBus()
 metrics = MetricsCollector()
 
-# ── Live audit broadcast (Server-Sent Events) ─────────────────────────────────
-# Every audit entry is mirrored into in-memory subscriber queues so the monitor
-# dashboard can render the audit log *live* as agents start and respond, instead
-# of polling every few seconds and missing the moment a run begins.
-_audit_subscribers: set = set()
+# ── Live monitor broadcast (WebSocket) ────────────────────────────────────────
+# Every audit entry is mirrored into one bounded in-memory queue per connected
+# monitor. A client that falls behind is dropped rather than growing memory.
+_audit_subscribers: set[asyncio.Queue] = set()
+_MONITOR_QUEUE_SIZE = 100
 
 
 def _broadcast_audit(payload: dict) -> None:
-    """Push an audit/activity payload to every connected live monitor."""
+    """Push a monitor payload to every connected live monitor."""
     for q in list(_audit_subscribers):
         try:
             q.put_nowait(payload)
+        except asyncio.QueueFull:
+            _audit_subscribers.discard(q)
         except Exception:  # noqa: BLE001
             _audit_subscribers.discard(q)
 
@@ -80,6 +82,7 @@ class _StreamingAuditLogger(AuditLogger):
     def _log(self, entry) -> None:
         super()._log(entry)
         _broadcast_audit({"type": "audit", **_norm_audit(entry.to_dict())})
+        _broadcast_audit(_monitor_snapshot())
 
 
 audit = _StreamingAuditLogger()
@@ -98,12 +101,12 @@ _running_agents: dict[str, str] = {}
 
 def _track_agent_start(url: str, task_id: str) -> None:
     _running_agents[url] = task_id
-    _broadcast_audit({"type": "agents", "running": [_agent_label(u) for u in _running_agents]})
+    _broadcast_audit(_monitor_snapshot())
 
 
 def _track_agent_finish(url: str, task_id: str) -> None:
     _running_agents.pop(url, None)
-    _broadcast_audit({"type": "agents", "running": [_agent_label(u) for u in _running_agents]})
+    _broadcast_audit(_monitor_snapshot())
 
 
 def _agent_label(url: str) -> str:
@@ -112,6 +115,31 @@ def _agent_label(url: str) -> str:
     if "8002" in url:
         return "QuizMakerAgent"
     return "FlashcardAgent"
+
+
+def _monitor_snapshot() -> dict:
+    """Build the read-only state frame sent to every Monitor socket."""
+    from app.core import cache as cache_mod
+
+    snap = metrics.snapshot()
+    cache = cache_mod.stats()
+    return {
+        "type": "snapshot",
+        "ts": time.time(),
+        "metrics": {
+            "tasks_created": int(snap.tasks_created),
+            "tasks_completed": int(snap.tasks_completed),
+            "tasks_failed": int(snap.tasks_failed),
+            "agents_healthy": len(registry.list_healthy()),
+        },
+        "cache": {
+            "enabled": bool(cache.get("enabled")),
+            "hits": int(cache.get("hits", 0)),
+            "misses": int(cache.get("misses", 0)),
+            "hit_rate": float(cache.get("hit_rate", 0.0)),
+        },
+        "running": [_agent_label(url) for url in _running_agents],
+    }
 
 
 # ── Agent runner ──────────────────────────────────────────────────────────────
@@ -511,45 +539,35 @@ async def get_audit():
     ]
 
 
-@app.get("/api/audit/stream")
-async def audit_stream():
-    """Stream audit + live agent-activity events to the monitor over SSE.
-
-    On connect the last 30 buffered audit entries are replayed (backlog), then
-    new events are pushed the instant they happen — so the dashboard shows an
-    agent start/response the moment it occurs, with no polling latency.
-    """
-    queue: asyncio.Queue = asyncio.Queue()
+@app.websocket("/api/monitor/ws")
+async def monitor_ws(websocket: WebSocket):
+    """Stream the Monitor snapshot and live audit/agent updates over WebSocket."""
+    await websocket.accept()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=_MONITOR_QUEUE_SIZE)
     _audit_subscribers.add(queue)
     backlog = audit.entries()[-30:]
     marker = max((e.timestamp for e in backlog), default=0.0)
 
-    async def event_gen():
-        try:
-            # Initial state: who is running right now + recent backlog.
-            yield _sse("agents", {"type": "agents", "running": [_agent_label(u) for u in _running_agents]})
-            for e in backlog:
-                yield _sse("audit", _norm_audit(e.to_dict()))
-            # Live feed: forward everything logged after we subscribed.
-            while True:
-                item = await queue.get()
-                if item.get("type") == "audit" and item.get("ts", 0.0) <= marker:
-                    continue  # already delivered in the backlog replay
-                yield _sse(item["type"], item)
-        except asyncio.CancelledError:
-            pass
-        finally:
-            _audit_subscribers.discard(queue)
+    async def send_frame(payload: dict) -> None:
+        await asyncio.wait_for(websocket.send_json(payload), timeout=5.0)
 
-    return StreamingResponse(
-        event_gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    try:
+        await send_frame(_monitor_snapshot())
+        for entry in backlog:
+            await send_frame({"type": "audit", **_norm_audit(entry.to_dict())})
+
+        while queue in _audit_subscribers:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            if item.get("type") == "audit" and item.get("ts", 0.0) <= marker:
+                continue  # already delivered in the backlog replay
+            await send_frame(item)
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError, asyncio.TimeoutError):
+        pass
+    finally:
+        _audit_subscribers.discard(queue)
 
 
 def _norm_audit(d: dict) -> dict:
@@ -574,10 +592,6 @@ def _norm_audit(d: dict) -> dict:
         "task_id": d.get("task_id"),
         "ts": round(float(d.get("timestamp") or 0), 2),
     }
-
-
-def _sse(event: str, payload: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(payload, default=str)}\n\n"
 
 
 @app.get("/", response_class=HTMLResponse)
